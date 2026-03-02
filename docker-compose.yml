@@ -1,0 +1,228 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: marketing_postgres
+    environment:
+      POSTGRES_USER: marketing_user
+      POSTGRES_PASSWORD: dev_password_change_in_prod
+      POSTGRES_DB: marketing_platform
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/alembic/versions:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marketing_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - marketing_network
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: marketing_redis
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - marketing_network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../docker/backend.Dockerfile
+      target: development
+    container_name: marketing_backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+      - media_storage:/app/media
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://marketing_user:dev_password_change_in_prod@postgres:5432/marketing_platform
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=development
+      - LOG_LEVEL=DEBUG
+      - SECRET_KEY=dev-secret-key-change-in-production-at-least-32-chars
+      - ENCRYPTION_KEY=dev-encryption-key-change-in-production
+      - RATE_LIMIT_STORAGE_URL=redis://redis:6379/3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - marketing_network
+
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: ../docker/celery.Dockerfile
+    container_name: marketing_celery_worker
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=4 -Q default,video_processing,post_publishing,analytics
+    volumes:
+      - ./backend:/app
+      - media_storage:/app/media
+    environment:
+      - DATABASE_URL=postgresql://marketing_user:dev_password_change_in_prod@postgres:5432/marketing_platform
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=dev-secret-key-change-in-production-at-least-32-chars
+      - ENCRYPTION_KEY=dev-encryption-key-change-in-production
+    depends_on:
+      - postgres
+      - redis
+      - backend
+    networks:
+      - marketing_network
+
+  celery_beat:
+    build:
+      context: ./backend
+      dockerfile: ../docker/celery.Dockerfile
+    container_name: marketing_celery_beat
+    command: celery -A app.workers.celery_app beat --loglevel=info
+    volumes:
+      - ./backend:/app
+    environment:
+      - DATABASE_URL=postgresql://marketing_user:dev_password_change_in_prod@postgres:5432/marketing_platform
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=dev-secret-key-change-in-production-at-least-32-chars
+      - ENCRYPTION_KEY=dev-encryption-key-change-in-production
+    depends_on:
+      - postgres
+      - redis
+      - celery_worker
+    networks:
+      - marketing_network
+
+  media_processor:
+    build:
+      context: ./media_processor
+      dockerfile: ../docker/media-processor.Dockerfile
+    container_name: marketing_media_processor
+    command: celery -A app worker --loglevel=info --concurrency=2 -Q video_heavy,image_processing
+    volumes:
+      - media_storage:/app/media
+      - temp_storage:/app/temp
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - MAX_VIDEO_DURATION=600
+      - MAX_FILE_SIZE_MB=500
+      - TEMP_FILE_CLEANUP_HOURS=24
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+    depends_on:
+      - redis
+    networks:
+      - marketing_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../docker/frontend.Dockerfile
+      target: development
+    container_name: marketing_frontend
+    command: npm run dev -- --host 0.0.0.0
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    depends_on:
+      - backend
+    networks:
+      - marketing_network
+
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: ../docker/nginx.Dockerfile
+    container_name: marketing_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - marketing_network
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: marketing_prometheus
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+    networks:
+      - marketing_network
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: marketing_grafana
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin_change_in_prod
+      - GF_USERS_ALLOW_SIGN_UP=false
+    depends_on:
+      - prometheus
+    networks:
+      - marketing_network
+
+  loki:
+    image: grafana/loki:latest
+    container_name: marketing_loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - marketing_network
+
+volumes:
+  postgres_data:
+  redis_data:
+  media_storage:
+  temp_storage:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  marketing_network:
+    driver: bridge

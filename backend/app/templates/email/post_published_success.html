@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Post Published Successfully</title>
+    <style>
+        body { 
+            font-family: Arial, sans-serif; 
+            line-height: 1.6; 
+            color: #333; 
+            max-width: 600px; 
+            margin: 0 auto; 
+            padding: 20px;
+        }
+        .container { 
+            background: #f0f9ff; 
+            padding: 30px; 
+            border-radius: 10px; 
+            border: 1px solid #0ea5e9;
+        }
+        .success-icon {
+            font-size: 48px;
+            text-align: center;
+            margin: 20px 0;
+        }
+        .platform-badge {
+            display: inline-block;
+            background: #3b82f6;
+            color: white;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        .footer { 
+            margin-top: 30px; 
+            padding-top: 20px; 
+            border-top: 1px solid #ddd; 
+            font-size: 12px; 
+            color: #666; 
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="success-icon">✅</div>
+        <h1>Post Published Successfully!</h1>
+        
+        <p>Your post "<strong>{{ post_title }}</strong>" has been successfully published to <span class="platform-badge">{{ platform }}</span>.</p>
+        
+        <p><strong>Published at:</strong> {{ published_at.strftime('%B %d, %Y at %I:%M %p') }}</p>
+        
+        <p>You can view your post and track its performance in your dashboard.</p>
+        
+        <div class="footer">
+            <p>© 2025 Marketing Platform. All rights reserved.</p>
+            <p>This notification was sent because a post was published from your account.</p>
+        </div>
+    </div>
+</body>
+</html>
